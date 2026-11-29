@@ -37,7 +37,7 @@ NSL_DATA_PATH = os.path.join(
     BASE_DIR,
     "datasets",
     "NSL-KDD",
-    "KDDTrain+.TXT"
+    "KDDTrain+.txt"
 )
 
 NSL_MODEL_PATH = os.path.join(
@@ -852,10 +852,16 @@ if mode == "Actual Live Monitoring":
             st.warning("No actual network records available.")
             st.stop()
 
-    except Exception as error:
+    except FileNotFoundError:
+    st.warning(
+        "No actual live monitoring reports available yet. "
+        "Please use Dataset Analysis or Attack Simulation."
+    )
+    actual = pd.DataFrame()
 
-        st.error(f"Unable to load actual reports: {error}")
-        st.stop()
+except Exception as error:
+    st.error(f"Unable to load actual reports: {error}")
+    actual = pd.DataFrame()
 
     st.success(
         f"Loaded {len(actual)} captured network flows."
