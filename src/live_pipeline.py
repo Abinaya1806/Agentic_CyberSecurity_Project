@@ -2,27 +2,24 @@
 import os
 import sys
 import time
-import pandas as pd
-
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-REPORT_DIR = os.path.join(BASE_DIR, "reports")
-
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-
-from cicflowmeter.sniffer import create_sniffer
-
-from live_feature_mapper import map_live_features
-from threat_detector import detect_threat
-from threat_hunter import investigate_threat
-from zero_trust import zero_trust_decision
-from genai_explainer import explain_threat
-from response_engine import prepare_response, record_response
 from collections import Counter
 
+import pandas as pd
 
-# Confirmed active Wi-Fi interface: 192.168.1.6
-WIFI_INTERFACE = (
-    r"\Device\NPF_{2C32D2BC-96E7-4C11-A540-656AC15231EA}"
+# ==================================================
+# PATHS
+# ==================================================
+
+BASE_DIR = os.path.dirname(
+    os.path.dirname(os.path.abspath(__file__))
+)
+
+REPORT_DIR = os.path.join(BASE_DIR, "reports")
+
+MODEL_PATH = os.path.join(
+    BASE_DIR,
+    "models",
+    "random_forest_cicids.pkl"
 )
 
 RAW_PATH = os.path.join(REPORT_DIR, "live_flows.csv")
@@ -31,12 +28,60 @@ PREDICTION_PATH = os.path.join(REPORT_DIR, "live_threat_predictions.csv")
 HUNTING_PATH = os.path.join(REPORT_DIR, "live_threat_hunting.csv")
 FINAL_PATH = os.path.join(REPORT_DIR, "live_zero_trust_decisions.csv")
 
-MODEL_PATH = os.path.join(
-    BASE_DIR, "models", "random_forest_cicids.pkl"
+# ==================================================
+# NETWORK INTERFACE
+# ==================================================
+
+WIFI_INTERFACE = (
+    r"\Device\NPF_{2C32D2BC-96E7-4C11-A540-656AC15231EA}"
 )
 
+# ==================================================
+# IMPORT PATH
+# ==================================================
+
+SRC_DIR = os.path.dirname(os.path.abspath(__file__))
+
+if SRC_DIR not in sys.path:
+    sys.path.insert(0, SRC_DIR)
+
+# ==================================================
+# OPTIONAL CICFLOWMETER IMPORT
+# ==================================================
+
+try:
+    from cicflowmeter.sniffer import create_sniffer
+    CICFLOWMETER_AVAILABLE = True
+
+except ImportError:
+    create_sniffer = None
+    CICFLOWMETER_AVAILABLE = False
+
+# ==================================================
+# PROJECT MODULES
+# ==================================================
+
+from live_feature_mapper import map_live_features
+from threat_detector import detect_threat
+from threat_hunter import investigate_threat
+from zero_trust import zero_trust_decision
+from genai_explainer import explain_threat
+from response_engine import prepare_response, record_response
+
+
+# ==================================================
+# LIVE PIPELINE
+# ==================================================
 
 def run_live_pipeline(duration=30):
+
+    # Cloud safety check
+    if not CICFLOWMETER_AVAILABLE:
+        raise RuntimeError(
+            "Actual Live Monitoring is unavailable on Streamlit Cloud. "
+            "CICFlowMeter requires local network capture support. "
+            "Please use Dataset Analysis or Attack Simulation."
+        )
 
     os.makedirs(REPORT_DIR, exist_ok=True)
 
@@ -45,7 +90,7 @@ def run_live_pipeline(duration=30):
             f"CICIDS2017 model not found: {MODEL_PATH}"
         )
 
-    # Remove previous output files.
+    # Remove previous output files
     for path in [
         RAW_PATH,
         MAPPED_PATH,
@@ -59,7 +104,10 @@ def run_live_pipeline(duration=30):
     print("\nSTARTING ACTUAL NETWORK CAPTURE")
     print("Duration:", duration, "seconds")
 
-    # Use CICFlowMeter's own Python API.
+    # ==================================================
+    # STAGE 0: NETWORK CAPTURE
+    # ==================================================
+
     sniffer, session = create_sniffer(
         input_file=None,
         input_interface=WIFI_INTERFACE,
@@ -81,32 +129,38 @@ def run_live_pipeline(duration=30):
         time.sleep(duration)
 
     finally:
-        if started:
 
+        if started:
             print("\nStopping network capture...")
 
             try:
                 sniffer.stop()
+
             except Exception as error:
                 print("Sniffer stop message:", error)
 
             sniffer.join()
 
-        # Stop CICFlowMeter's periodic garbage collector.
+        # Stop CICFlowMeter garbage collector
         if hasattr(session, "_gc_stop"):
             session._gc_stop.set()
 
         if hasattr(session, "_gc_thread"):
             session._gc_thread.join(timeout=5)
 
-        # Flush remaining flows to CSV.
+        # Flush remaining network flows
         session.flush_flows()
 
         print("Capture cleanup completed.")
 
-    # Validate captured CSV.
+    # ==================================================
+    # VALIDATE CAPTURED DATA
+    # ==================================================
+
     if not os.path.exists(RAW_PATH):
-        raise RuntimeError("Live capture CSV was not created.")
+        raise RuntimeError(
+            "Live capture CSV was not created."
+        )
 
     if os.path.getsize(RAW_PATH) == 0:
         raise RuntimeError(
@@ -117,12 +171,17 @@ def run_live_pipeline(duration=30):
     raw_df = pd.read_csv(RAW_PATH)
 
     if raw_df.empty:
-        raise RuntimeError("No network flows captured.")
+        raise RuntimeError(
+            "No network flows captured."
+        )
 
     print("\nLIVE CAPTURE SUCCESSFUL")
     print("Total captured flows:", len(raw_df))
 
-    # Stage 1: Feature mapping.
+    # ==================================================
+    # STAGE 1: FEATURE MAPPING
+    # ==================================================
+
     print("\nSTAGE 1: FEATURE MAPPING")
 
     map_live_features(
@@ -134,9 +193,14 @@ def run_live_pipeline(duration=30):
     mapped_df = pd.read_csv(MAPPED_PATH)
 
     if mapped_df.empty:
-        raise RuntimeError("Feature mapping returned no data.")
+        raise RuntimeError(
+            "Feature mapping returned no data."
+        )
 
-    # Stage 2: ML threat prediction.
+    # ==================================================
+    # STAGE 2: ML THREAT DETECTION
+    # ==================================================
+
     print("\nSTAGE 2: THREAT DETECTION")
 
     predictions = []
@@ -153,19 +217,28 @@ def run_live_pipeline(duration=30):
         })
 
     prediction_df = pd.DataFrame(predictions)
-    prediction_df.to_csv(PREDICTION_PATH, index=False)
+
+    prediction_df.to_csv(
+        PREDICTION_PATH,
+        index=False
+    )
 
     print("Total flows:", len(prediction_df))
+
     print(
         "Normal flows:",
         (prediction_df["Prediction"] == "Normal").sum()
     )
+
     print(
         "Attack flows:",
         (prediction_df["Prediction"] == "Attack").sum()
     )
 
-    # Stage 3: Threat hunting.
+    # ==================================================
+    # STAGE 3: THREAT HUNTING
+    # ==================================================
+
     print("\nSTAGE 3: THREAT HUNTING")
 
     if len(prediction_df) != len(raw_df):
@@ -174,8 +247,13 @@ def run_live_pipeline(duration=30):
         )
 
     hunting_reports = []
+
     source_counts = Counter(
-        str(value) for value in raw_df.get("src_ip", pd.Series(dtype=str)).dropna()
+        str(value)
+        for value in raw_df.get(
+            "src_ip",
+            pd.Series(dtype=str)
+        ).dropna()
     )
 
     for index, prediction in prediction_df.iterrows():
@@ -192,68 +270,134 @@ def run_live_pipeline(duration=30):
             threat_result,
             network_data
         )
-        explanation = explain_threat(threat_result, report, network_data)
+
+        # ==================================================
+        # STAGE 4: GENERATIVE AI EXPLANATION
+        # ==================================================
+
+        explanation = explain_threat(
+            threat_result,
+            report,
+            network_data
+        )
+
         source_ip = network_data.get("src_ip")
-        repeat_count = source_counts.get(str(source_ip), 0) if source_ip is not None else 0
+
+        repeat_count = (
+            source_counts.get(str(source_ip), 0)
+            if source_ip is not None
+            else 0
+        )
+
+        # ==================================================
+        # STAGE 5: ADAPTIVE ZERO TRUST
+        # ==================================================
+
         security = zero_trust_decision(
             float(prediction["Risk_Score"]),
             threat=prediction["Prediction"],
             repeat_source_count=repeat_count
         )
-        response = prepare_response({
-            "Threat": prediction["Prediction"],
-            "Risk_Score": float(prediction["Risk_Score"]),
-            "Zero_Trust_Decision": security["decision"],
-            "Source_IP": source_ip,
-            "Destination_IP": network_data.get("dst_ip")
-        }, explanation)
-        if prediction["Prediction"] == "Attack" or security["decision"] in {"RESTRICT", "DENY"}:
+
+        # ==================================================
+        # STAGE 6: SAFE RESPONSE AND INCIDENT LOGGING
+        # ==================================================
+
+        response = prepare_response(
+            {
+                "Threat": prediction["Prediction"],
+                "Risk_Score": float(prediction["Risk_Score"]),
+                "Zero_Trust_Decision": security["decision"],
+                "Source_IP": source_ip,
+                "Destination_IP": network_data.get("dst_ip")
+            },
+            explanation
+        )
+
+        if (
+            prediction["Prediction"] == "Attack"
+            or security["decision"] in {"RESTRICT", "DENY"}
+        ):
             record_response(response)
 
+        # ==================================================
+        # FINAL REPORT
+        # ==================================================
+
         hunting_reports.append({
+
             "Flow_ID": index + 1,
+
             "Source_IP": network_data.get("src_ip"),
             "Destination_IP": network_data.get("dst_ip"),
+
             "Source_Port": network_data.get("src_port"),
             "Destination_Port": network_data.get("dst_port"),
+
             "Protocol": network_data.get("protocol"),
+
             "Threat": report["threat"],
             "Risk_Score": report["risk_score"],
             "Risk_Level": report["risk_level"],
+
             "Findings": " | ".join(report["findings"]),
-            "Recommendations": " | ".join(report["recommendations"]),
+
+            "Recommendations": " | ".join(
+                report["recommendations"]
+            ),
+
             "GenAI_Provider": explanation["provider"],
             "GenAI_Explanation": explanation["summary"],
+
             "Response_Action": response["response_action"],
             "Response_Status": response["response_status"],
-            "Response_Recommendation": response["recommended_next_step"],
+
+            "Response_Recommendation": (
+                response["recommended_next_step"]
+            ),
+
             "Zero_Trust_Decision": security["decision"],
             "Decision_Reason": security["reason"],
-            "Adjusted_Risk_Score": security["adjusted_risk_score"],
+
+            "Adjusted_Risk_Score": (
+                security["adjusted_risk_score"]
+            ),
+
             "Zero_Trust_Policy_Mode": security["policy_mode"]
         })
 
     hunting_df = pd.DataFrame(hunting_reports)
-    hunting_df.to_csv(HUNTING_PATH, index=False)
 
-    print("Threat hunting completed.")
+    hunting_df.to_csv(
+        HUNTING_PATH,
+        index=False
+    )
 
-    # Stages 4-6: Adaptive Zero Trust, explanation and safe response
-    # are integrated per flow above. Save the complete enriched report.
-    print("\nSTAGE 4: ADAPTIVE ZERO TRUST + SAFE RESPONSE")
-    print("STAGE 5: THREAT EXPLANATION")
-    print("STAGE 6: INCIDENT LOGGING (NO FIREWALL CHANGES)")
-    hunting_df = pd.DataFrame(hunting_reports)
-    hunting_df.to_csv(FINAL_PATH, index=False)
+    # ==================================================
+    # SAVE FINAL REPORT
+    # ==================================================
+
+    print("\nSTAGE 4: ADAPTIVE ZERO TRUST")
+    print("STAGE 5: GENERATIVE AI EXPLANATION")
+    print("STAGE 6: SAFE RESPONSE AND INCIDENT LOGGING")
+    print("No firewall changes are performed.")
+
+    hunting_df.to_csv(
+        FINAL_PATH,
+        index=False
+    )
 
     print("\nLIVE ZERO TRUST ANALYSIS COMPLETED")
+
     print("Total flows:", len(hunting_df))
 
     print("\nThreat summary:")
     print(hunting_df["Threat"].value_counts())
 
     print("\nZero Trust decisions:")
-    print(hunting_df["Zero_Trust_Decision"].value_counts())
+    print(
+        hunting_df["Zero_Trust_Decision"].value_counts()
+    )
 
     print("\nFinal report:", FINAL_PATH)
 
