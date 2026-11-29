@@ -15,6 +15,9 @@ from live_feature_mapper import map_live_features
 from threat_detector import detect_threat
 from threat_hunter import investigate_threat
 from zero_trust import zero_trust_decision
+from genai_explainer import explain_threat
+from response_engine import prepare_response, record_response
+from collections import Counter
 
 
 # Confirmed active Wi-Fi interface: 192.168.1.6
@@ -171,6 +174,9 @@ def run_live_pipeline(duration=30):
         )
 
     hunting_reports = []
+    source_counts = Counter(
+        str(value) for value in raw_df.get("src_ip", pd.Series(dtype=str)).dropna()
+    )
 
     for index, prediction in prediction_df.iterrows():
 
@@ -186,6 +192,23 @@ def run_live_pipeline(duration=30):
             threat_result,
             network_data
         )
+        explanation = explain_threat(threat_result, report, network_data)
+        source_ip = network_data.get("src_ip")
+        repeat_count = source_counts.get(str(source_ip), 0) if source_ip is not None else 0
+        security = zero_trust_decision(
+            float(prediction["Risk_Score"]),
+            threat=prediction["Prediction"],
+            repeat_source_count=repeat_count
+        )
+        response = prepare_response({
+            "Threat": prediction["Prediction"],
+            "Risk_Score": float(prediction["Risk_Score"]),
+            "Zero_Trust_Decision": security["decision"],
+            "Source_IP": source_ip,
+            "Destination_IP": network_data.get("dst_ip")
+        }, explanation)
+        if prediction["Prediction"] == "Attack" or security["decision"] in {"RESTRICT", "DENY"}:
+            record_response(response)
 
         hunting_reports.append({
             "Flow_ID": index + 1,
@@ -198,9 +221,16 @@ def run_live_pipeline(duration=30):
             "Risk_Score": report["risk_score"],
             "Risk_Level": report["risk_level"],
             "Findings": " | ".join(report["findings"]),
-            "Recommendations": " | ".join(
-                report["recommendations"]
-            )
+            "Recommendations": " | ".join(report["recommendations"]),
+            "GenAI_Provider": explanation["provider"],
+            "GenAI_Explanation": explanation["summary"],
+            "Response_Action": response["response_action"],
+            "Response_Status": response["response_status"],
+            "Response_Recommendation": response["recommended_next_step"],
+            "Zero_Trust_Decision": security["decision"],
+            "Decision_Reason": security["reason"],
+            "Adjusted_Risk_Score": security["adjusted_risk_score"],
+            "Zero_Trust_Policy_Mode": security["policy_mode"]
         })
 
     hunting_df = pd.DataFrame(hunting_reports)
@@ -208,32 +238,12 @@ def run_live_pipeline(duration=30):
 
     print("Threat hunting completed.")
 
-    # Stage 4: Zero Trust decisions.
-    print("\nSTAGE 4: ZERO TRUST ORCHESTRATION")
-
-    decisions = []
-
-    for _, row in hunting_df.iterrows():
-
-        result = zero_trust_decision(
-            float(row["Risk_Score"])
-        )
-
-        decisions.append({
-            "Zero_Trust_Decision": result["decision"],
-            "Decision_Reason": result["reason"]
-        })
-
-    decision_df = pd.DataFrame(decisions)
-
-    hunting_df["Zero_Trust_Decision"] = (
-        decision_df["Zero_Trust_Decision"]
-    )
-
-    hunting_df["Decision_Reason"] = (
-        decision_df["Decision_Reason"]
-    )
-
+    # Stages 4-6: Adaptive Zero Trust, explanation and safe response
+    # are integrated per flow above. Save the complete enriched report.
+    print("\nSTAGE 4: ADAPTIVE ZERO TRUST + SAFE RESPONSE")
+    print("STAGE 5: THREAT EXPLANATION")
+    print("STAGE 6: INCIDENT LOGGING (NO FIREWALL CHANGES)")
+    hunting_df = pd.DataFrame(hunting_reports)
     hunting_df.to_csv(FINAL_PATH, index=False)
 
     print("\nLIVE ZERO TRUST ANALYSIS COMPLETED")

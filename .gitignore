@@ -14,4 +14,10 @@ __pycache__/
 .env
 
 # Temporary files
-*.tmp
+*.tmp.env*
+reports/*.csv
+reports/*.jsonl
+*.zip
+ENVNOTEPAD.ENV
+.env
+reports/*.log

@@ -22,6 +22,8 @@ from threat_detector import detect_threat
 from threat_hunter import investigate_threat
 from zero_trust import zero_trust_decision
 from live_pipeline import run_live_pipeline
+from genai_explainer import explain_threat
+from response_engine import prepare_response, record_response, INCIDENT_PATH
 
 CICIDS_DATA_PATH = os.path.join(
     BASE_DIR,
@@ -206,8 +208,8 @@ h3 {
 [data-testid="stSidebar"] {
     background: linear-gradient(180deg,#171332 0%,#10162D 55%,#0A192C 100%) !important;
     border-right: 1px solid rgba(167,139,250,.28);
-    min-width: 290px !important;
-    max-width: 340px !important;
+    min-width: 295px !important;
+    max-width: 345px !important;
 }
 
 [data-testid="stSidebar"] > div:first-child {
@@ -276,11 +278,9 @@ h3 {
     border-radius: 11px !important;
 }
 
-/* Alert cards */
-[data-testid="stAlert"] {
-    background: #EDE9FE !important;
-    border: 1px solid #C4B5FD !important;
-    border-left: 5px solid #8B5CF6 !important;
+/* Alert cards (compatible across Streamlit versions) */
+[data-testid="stAlert"],
+div[data-baseweb="notification"] {
     border-radius: 13px !important;
     padding: 14px 17px !important;
     opacity: 1 !important;
@@ -289,31 +289,12 @@ h3 {
 [data-testid="stAlert"] p,
 [data-testid="stAlert"] span,
 [data-testid="stAlert"] div,
-[data-testid="stAlert"] li {
-    color: #1E1B4B !important;
-    font-weight: 650 !important;
+[data-testid="stAlert"] li,
+div[data-baseweb="notification"] * {
+    color: #0F172A !important;
+    font-weight: 600 !important;
     opacity: 1 !important;
-    line-height: 1.65 !important;
-}
-
-[data-testid="stAlert"][kind="success"] {
-    background: #DCFCE7 !important;
-    border-left-color: #16A34A !important;
-}
-
-[data-testid="stAlert"][kind="warning"] {
-    background: #FEF3C7 !important;
-    border-left-color: #D97706 !important;
-}
-
-[data-testid="stAlert"][kind="error"] {
-    background: #FEE2E2 !important;
-    border-left-color: #DC2626 !important;
-}
-
-[data-testid="stAlert"][kind="info"] {
-    background: #EDE9FE !important;
-    border-left-color: #7C3AED !important;
+    line-height: 1.6 !important;
 }
 
 /* Expanders */
@@ -462,7 +443,7 @@ def show_pie_chart(data, names, values, title):
 
     st.plotly_chart(
         style_chart(fig),
-        use_container_width=True
+        width="stretch"
     )
 
 
@@ -483,7 +464,7 @@ def show_bar_chart(data, x, y, title):
 
     st.plotly_chart(
         style_chart(fig),
-        use_container_width=True
+        width="stretch"
     )
 
 
@@ -550,13 +531,28 @@ def load_actual_data():
 # NSL-KDD THREAT PREDICTION
 # ==================================================
 
+def prepare_nsl_input(model, sample):
+
+    raw_df = pd.DataFrame([sample], columns=NSL_COLUMNS)
+
+    # If model is a Pipeline (contains preprocessing step), pass raw columns directly
+    if hasattr(model, "named_steps"):
+        return raw_df
+
+    # If model expects one-hot encoded columns (feature_names_in_), align automatically
+    if hasattr(model, "feature_names_in_"):
+        expected_cols = list(model.feature_names_in_)
+        if set(expected_cols) == set(NSL_COLUMNS):
+            return raw_df[expected_cols]
+        encoded_df = pd.get_dummies(raw_df, columns=NSL_CATEGORICAL_COLUMNS)
+        return encoded_df.reindex(columns=expected_cols, fill_value=0)
+
+    return raw_df
+
+
 def predict_nsl_threat(model, sample):
 
-    # Keep exactly the 41 model input features
-    input_df = pd.DataFrame(
-        [sample],
-        columns=NSL_COLUMNS
-    )
+    input_df = prepare_nsl_input(model, sample)
 
     prediction = int(model.predict(input_df)[0])
 
@@ -662,7 +658,7 @@ def display_threat_analysis(
 
     st.plotly_chart(
         style_chart(gauge, height=300),
-        use_container_width=True
+        width="stretch"
     )
 
     st.divider()
@@ -673,9 +669,16 @@ def display_threat_analysis(
     for finding in investigation["findings"]:
         st.write("•", finding)
 
-    # Recommendations
-    st.subheader("💡 AI Recommendations")
+    # Explainable threat intelligence (offline fallback by default)
+    explanation = explain_threat(threat, investigation, sample)
+    st.subheader("🧠 Threat Explanation")
+    st.caption(f"Explanation engine: {explanation['provider']}")
+    st.write(explanation["summary"])
+    st.caption(explanation["technical_explanation"])
+    st.caption(explanation["limitations"])
 
+    # Recommendations
+    st.subheader("💡 Security Recommendations")
     for recommendation in investigation["recommendations"]:
         st.info(recommendation)
 
@@ -699,6 +702,26 @@ def display_threat_analysis(
         st.error("DENY - Access denied")
 
     st.write("**Reason:**", security["reason"])
+    st.caption(f"Policy mode: {security.get('policy_mode', 'risk-threshold')} | Adjusted risk: {security.get('adjusted_risk_score', threat['risk_score']):.2f}%")
+
+    response = prepare_response({
+        "Threat": threat["threat"],
+        "Risk_Score": threat["risk_score"],
+        "Zero_Trust_Decision": security["decision"],
+        "Source_IP": sample.get("src_ip", sample.get("Source_IP")),
+        "Destination_IP": sample.get("dst_ip", sample.get("Destination_IP"))
+    }, explanation)
+    if (
+        threat["threat"].lower() == "attack"
+        or security["decision"] in {"RESTRICT", "DENY"}
+    ):
+        incident_path = record_response(response)
+        st.success(f"Security incident saved: {incident_path}")
+    st.subheader("⚙️ Automated Response (Safe Mode)")
+    st.write("**Proposed action:**", response["response_action"])
+    st.write("**Status:**", response["response_status"])
+    st.info(response["recommended_next_step"])
+    st.caption("This module records incidents and recommendations only. It does not block traffic or change firewall rules.")
 
     # Report
     result = pd.DataFrame([{
@@ -711,7 +734,12 @@ def display_threat_analysis(
             investigation["recommendations"]
         ),
         "Zero_Trust_Decision": security["decision"],
-        "Decision_Reason": security["reason"]
+        "Decision_Reason": security["reason"],
+        "GenAI_Provider": explanation["provider"],
+        "GenAI_Explanation": explanation["summary"],
+        "Response_Action": response["response_action"],
+        "Response_Status": response["response_status"],
+        "Response_Recommendation": response["recommended_next_step"]
     }])
 
     st.download_button(
@@ -773,6 +801,7 @@ with st.sidebar.container(border=True):
 st.sidebar.caption(
     "Threat Detection | Threat Hunting | Zero Trust"
 )
+
 # ==================================================
 # MODE 1: ACTUAL LIVE MONITORING
 # ==================================================
@@ -966,7 +995,7 @@ if mode == "Actual Live Monitoring":
 
         st.plotly_chart(
             style_chart(fig),
-            use_container_width=True
+            width="stretch"
         )
 
     st.divider()
@@ -975,7 +1004,7 @@ if mode == "Actual Live Monitoring":
 
     st.dataframe(
         actual,
-        use_container_width=True,
+        width="stretch",
         hide_index=True
     )
 
@@ -1007,6 +1036,18 @@ if mode == "Actual Live Monitoring":
                 "**Decision Reason:**",
                 row["Decision_Reason"]
             )
+
+    if "GenAI_Explanation" in actual.columns:
+        st.divider()
+        st.subheader("🧠 Threat Explanations and Response Status")
+        for _, row in actual.head(10).iterrows():
+            with st.expander(f"Flow {row['Flow_ID']} | {row['Risk_Level']} | {row['Zero_Trust_Decision']}"):
+                st.caption(f"Explanation engine: {row.get('GenAI_Provider', 'offline-fallback')}")
+                st.write(row.get("GenAI_Explanation", "No explanation available."))
+                st.write("**Proposed response:**", row.get("Response_Action", "MONITOR"))
+                st.write("**Response status:**", row.get("Response_Status", "Not available"))
+                st.info(row.get("Response_Recommendation", "Continue monitoring."))
+        st.caption("Safe mode only: the system logs incidents and suggests actions; it does not modify firewall rules.")
 
     st.download_button(
         "📥 Download Actual Monitoring Report",
@@ -1111,7 +1152,8 @@ elif mode == "CICIDS2017 Simulation":
         )
 
         security = zero_trust_decision(
-            threat["risk_score"]
+            threat["risk_score"],
+            threat=threat["threat"]
         )
 
         display_threat_analysis(
@@ -1264,7 +1306,8 @@ else:
 
         # Zero Trust
         security = zero_trust_decision(
-            threat["risk_score"]
+            threat["risk_score"],
+            threat=threat["threat"]
         )
 
         # Display results
@@ -1282,7 +1325,7 @@ else:
 
         st.dataframe(
             pd.DataFrame([sample]),
-            use_container_width=True,
+            width="stretch",
             hide_index=True
         )
 
@@ -1296,4 +1339,3 @@ st.divider()
 st.caption(
     "Agentic Gen AI Cybersecurity Project"
 )
-
