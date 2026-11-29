@@ -853,15 +853,20 @@ if mode == "Actual Live Monitoring":
             st.stop()
 
     except FileNotFoundError:
-    st.warning(
-        "No actual live monitoring reports available yet. "
-        "Please use Dataset Analysis or Attack Simulation."
-    )
-    actual = pd.DataFrame()
+        st.warning(
+            "No actual live monitoring reports available yet. "
+            "Please use Dataset Analysis or Attack Simulation."
+        )
+        st.info(
+            "Actual Live Monitoring requires network capture on your local "
+            "computer. Dataset Analysis and Attack Simulation are available "
+            "in this cloud app."
+        )
+        st.stop()
 
-except Exception as error:
-    st.error(f"Unable to load actual reports: {error}")
-    actual = pd.DataFrame()
+    except Exception as error:
+        st.error(f"Unable to load actual reports: {error}")
+        st.stop()
 
     st.success(
         f"Loaded {len(actual)} captured network flows."
