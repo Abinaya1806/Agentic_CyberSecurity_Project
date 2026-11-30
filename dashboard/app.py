@@ -1,4 +1,4 @@
-import os
+﻿import os
 import sys
 import joblib
 import pandas as pd
@@ -21,7 +21,6 @@ sys.path.insert(0, SRC_DIR)
 from threat_detector import detect_threat
 from threat_hunter import investigate_threat
 from zero_trust import zero_trust_decision
-from live_pipeline import run_live_pipeline
 from genai_explainer import explain_threat
 from response_engine import prepare_response, record_response, INCIDENT_PATH
 
@@ -773,7 +772,7 @@ st.sidebar.title("🛡️ Security Control Panel")
 mode = st.sidebar.radio(
     "Select Monitoring Mode",
     [
-        "Actual Live Monitoring",
+
         "CICIDS2017 Simulation",
         "NSL-KDD Simulation"
     ]
@@ -803,276 +802,10 @@ st.sidebar.caption(
 )
 
 # ==================================================
-# MODE 1: ACTUAL LIVE MONITORING
-# ==================================================
-
-if mode == "Actual Live Monitoring":
-
-    st.header("🌐 Actual Network Monitoring")
-
-    st.caption(
-        "Capture and analyze traffic from your real network interface."
-    )
-
-    if st.button(
-        "🚀 Capture Fresh Traffic (30 seconds)",
-        type="primary"
-    ):
-
-        try:
-
-            with st.spinner(
-                "Capturing network traffic and analyzing flows..."
-            ):
-
-                fresh_actual = run_live_pipeline(duration=30)
-
-            load_actual_data.clear()
-
-            st.success(
-                f"Capture completed! {len(fresh_actual)} flows analyzed."
-            )
-
-            st.rerun()
-
-        except Exception as error:
-
-            st.error(f"Live capture failed: {error}")
-
-            st.info(
-                "Check CICFlowMeter installation, Wi-Fi interface "
-                "and administrator permissions."
-            )
-
-    try:
-
-        actual = load_actual_data()
-
-        if actual.empty:
-            st.warning("No actual network records available.")
-            st.stop()
-
-    except FileNotFoundError:
-        st.warning(
-            "No actual live monitoring reports available yet. "
-            "Please use Dataset Analysis or Attack Simulation."
-        )
-        st.info(
-            "Actual Live Monitoring requires network capture on your local "
-            "computer. Dataset Analysis and Attack Simulation are available "
-            "in this cloud app."
-        )
-        st.stop()
-
-    except Exception as error:
-        st.error(f"Unable to load actual reports: {error}")
-        st.stop()
-
-    st.success(
-        f"Loaded {len(actual)} captured network flows."
-    )
-
-    st.warning(
-        "This dashboard displays the latest saved capture. "
-        "It is not a continuously refreshing packet stream."
-    )
-
-    # Metrics
-    total = len(actual)
-
-    normal = int(
-        (actual["Threat"] == "Normal").sum()
-    )
-
-    attacks = int(
-        (actual["Threat"] == "Attack").sum()
-    )
-
-    avg_risk = float(actual["Risk_Score"].mean())
-
-    c1, c2, c3, c4 = st.columns(4)
-
-    c1.metric("Total Flows", f"{total:,}")
-    c2.metric("Normal Flows", f"{normal:,}")
-    c3.metric("Attack Flows", f"{attacks:,}")
-    c4.metric("Average Risk", f"{avg_risk:.2f}%")
-
-    st.divider()
-
-    # Traffic distribution
-    st.subheader("📊 Actual Traffic Distribution")
-
-    traffic_data = pd.DataFrame({
-        "Traffic Type": ["Normal", "Attack"],
-        "Flows": [normal, attacks]
-    })
-
-    show_pie_chart(
-        traffic_data,
-        "Traffic Type",
-        "Flows",
-        "Normal vs Attack Traffic"
-    )
-
-    st.divider()
-
-    # Zero Trust
-    st.subheader("🔐 Zero Trust Security Decisions")
-
-    decision_counts = (
-        actual["Zero_Trust_Decision"]
-        .value_counts()
-        .reindex(
-            ["ALLOW", "VERIFY", "RESTRICT", "DENY"],
-            fill_value=0
-        )
-    )
-
-    c1, c2, c3, c4 = st.columns(4)
-
-    c1.metric("ALLOW", int(decision_counts["ALLOW"]))
-    c2.metric("VERIFY", int(decision_counts["VERIFY"]))
-    c3.metric("RESTRICT", int(decision_counts["RESTRICT"]))
-    c4.metric("DENY", int(decision_counts["DENY"]))
-
-    decision_data = decision_counts.rename_axis(
-        "Decision"
-    ).reset_index(name="Flows")
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-        show_pie_chart(
-            decision_data,
-            "Decision",
-            "Flows",
-            "Zero Trust Decision Distribution"
-        )
-
-    with col2:
-        show_bar_chart(
-            decision_data,
-            "Decision",
-            "Flows",
-            "Zero Trust Decision Analysis"
-        )
-
-    st.divider()
-
-    # Risk levels
-    st.subheader("⚠️ Actual Network Risk Analysis")
-
-    risk_counts = (
-        actual["Risk_Level"]
-        .value_counts()
-        .reindex(
-            ["Low", "Medium", "High", "Critical"],
-            fill_value=0
-        )
-    )
-
-    risk_data = risk_counts.rename_axis(
-        "Risk Level"
-    ).reset_index(name="Flows")
-
-    show_bar_chart(
-        risk_data,
-        "Risk Level",
-        "Flows",
-        "Network Risk Level Distribution"
-    )
-
-    # Risk score line
-    if "Risk_Score" in actual.columns:
-
-        risk_plot = actual.reset_index(drop=True).copy()
-        risk_plot["Flow Number"] = range(1, len(risk_plot) + 1)
-
-        fig = px.line(
-            risk_plot,
-            x="Flow Number",
-            y="Risk_Score",
-            title="Risk Score Across Captured Flows"
-        )
-
-        fig.update_traces(
-            line=dict(color="#A78BFA", width=2)
-        )
-
-        fig.update_yaxes(
-            range=[0, 100],
-            title="Risk Score (%)"
-        )
-
-        st.plotly_chart(
-            style_chart(fig),
-            width="stretch"
-        )
-
-    st.divider()
-
-    st.subheader("📡 Captured Network Flow Details")
-
-    st.dataframe(
-        actual,
-        width="stretch",
-        hide_index=True
-    )
-
-    st.divider()
-
-    st.subheader("🔎 Threat Hunting Findings")
-
-    for _, row in actual.head(10).iterrows():
-
-        with st.expander(
-            f"Flow {row['Flow_ID']} | "
-            f"{row['Threat']} | "
-            f"Risk {row['Risk_Score']}%"
-        ):
-
-            st.write("**Source IP:**", row["Source_IP"])
-            st.write("**Destination IP:**", row["Destination_IP"])
-            st.write("**Protocol:**", row["Protocol"])
-            st.write("**Findings:**", row["Findings"])
-
-            st.info(row["Recommendations"])
-
-            st.write(
-                "**Zero Trust Decision:**",
-                row["Zero_Trust_Decision"]
-            )
-
-            st.write(
-                "**Decision Reason:**",
-                row["Decision_Reason"]
-            )
-
-    if "GenAI_Explanation" in actual.columns:
-        st.divider()
-        st.subheader("🧠 Threat Explanations and Response Status")
-        for _, row in actual.head(10).iterrows():
-            with st.expander(f"Flow {row['Flow_ID']} | {row['Risk_Level']} | {row['Zero_Trust_Decision']}"):
-                st.caption(f"Explanation engine: {row.get('GenAI_Provider', 'offline-fallback')}")
-                st.write(row.get("GenAI_Explanation", "No explanation available."))
-                st.write("**Proposed response:**", row.get("Response_Action", "MONITOR"))
-                st.write("**Response status:**", row.get("Response_Status", "Not available"))
-                st.info(row.get("Response_Recommendation", "Continue monitoring."))
-        st.caption("Safe mode only: the system logs incidents and suggests actions; it does not modify firewall rules.")
-
-    st.download_button(
-        "📥 Download Actual Monitoring Report",
-        actual.to_csv(index=False).encode("utf-8"),
-        file_name="actual_monitoring_report.csv",
-        mime="text/csv"
-    )
-
-
-# ==================================================
 # MODE 2: CICIDS2017 SIMULATION
 # ==================================================
 
-elif mode == "CICIDS2017 Simulation":
+if mode == "CICIDS2017 Simulation":
 
     st.header("🧪 CICIDS2017 Network Simulation")
 
@@ -1350,3 +1083,5 @@ st.divider()
 st.caption(
     "Agentic Gen AI Cybersecurity Project"
 )
+
+
